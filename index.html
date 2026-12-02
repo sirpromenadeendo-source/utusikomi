@@ -27,6 +27,67 @@ if ('serviceWorker' in navigator) {
 }
 </script>
 <style>
+/* ===== アプリ内の確認・通知（ブラウザ標準のダイアログは使わない） ===== */
+html,body{overscroll-behavior:none}
+#uiDlg{display:none;position:fixed;inset:0;z-index:5000;background:rgba(10,25,40,.55);align-items:center;justify-content:center;padding:16px}
+#uiDlg.open{display:flex}
+#uiDlg .ui-card{background:#fff;border-radius:12px;max-width:460px;width:100%;padding:18px 16px 12px;box-shadow:0 10px 30px rgba(0,0,0,.25);max-height:86vh;display:flex;flex-direction:column}
+#uiDlg .ui-msg{font-size:15px;line-height:1.6;color:#213041;white-space:pre-wrap;margin-bottom:12px;overflow:auto}
+#uiDlg .ui-in{width:100%;padding:10px;border:1px solid #b7c6d6;border-radius:8px;font-size:16px;margin-bottom:12px;box-sizing:border-box}
+#uiDlg .ui-btns{display:flex;gap:8px;justify-content:flex-end}
+#uiDlg .ui-btns button{border:none;border-radius:8px;padding:10px 18px;font-size:15px;font-weight:700;cursor:pointer}
+#uiDlg .ui-cancel{background:#e8edf3;color:#213041}
+#uiDlg .ui-ok{background:#2c5f8a;color:#fff}
+#uiDlg .ui-ok.danger{background:#e74c3c}
+#uiToast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);z-index:5100;background:rgba(21,42,62,.94);color:#fff;font-size:14px;line-height:1.5;padding:10px 16px;border-radius:10px;max-width:min(560px,92vw);white-space:pre-wrap;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
+#uiToast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+<script>
+// ===== アプリ内の確認・入力・通知 =====
+//   ブラウザの alert / confirm / prompt は Android で「〇〇.github.io の内容」と出て
+//   警告のように見えるため、すべてアプリ内の表示に置き換える。
+var UI = (function(){
+  var dlg=null, toastEl=null, toastTimer=null, queue=Promise.resolve();
+  function ensure(){
+    if(dlg) return;
+    dlg=document.createElement('div'); dlg.id='uiDlg';
+    dlg.innerHTML='<div class="ui-card"><div class="ui-msg"></div><input class="ui-in"><div class="ui-btns"><button class="ui-cancel">キャンセル</button><button class="ui-ok">OK</button></div></div>';
+    document.body.appendChild(dlg);
+    toastEl=document.createElement('div'); toastEl.id='uiToast'; document.body.appendChild(toastEl);
+  }
+  function show(msg,o){
+    ensure(); o=o||{};
+    return new Promise(function(res){
+      var m=dlg.querySelector('.ui-msg'), inp=dlg.querySelector('.ui-in'), ok=dlg.querySelector('.ui-ok'), cc=dlg.querySelector('.ui-cancel');
+      m.textContent=String(msg);
+      inp.style.display=o.input?'':'none'; inp.value=o.def||'';
+      cc.style.display=o.noCancel?'none':'';
+      ok.textContent=o.okText||'OK'; ok.classList.toggle('danger',!!o.danger);
+      dlg.classList.add('open');
+      if(o.input) setTimeout(function(){inp.focus();inp.select();},50);
+      function done(v){ dlg.classList.remove('open'); ok.onclick=cc.onclick=inp.onkeydown=null; res(v); }
+      ok.onclick=function(){ done(o.input?inp.value:true); };
+      cc.onclick=function(){ done(o.input?null:false); };
+      inp.onkeydown=function(e){ if(e.key==='Enter') ok.onclick(); };
+    });
+  }
+  function dialog(msg,o){ var p=queue.then(function(){return show(msg,o);}); queue=p.then(function(){},function(){}); return p; }
+  function toast(msg){
+    ensure(); toastEl.textContent=String(msg); toastEl.classList.add('show');
+    clearTimeout(toastTimer); toastTimer=setTimeout(function(){toastEl.classList.remove('show');},2800);
+  }
+  return {
+    confirm:function(msg,o){ return dialog(msg,o); },
+    prompt:function(msg,def){ return dialog(msg,{input:true,def:def}); },
+    toast:toast,
+    // 短い通知は画面下に出すだけ、長い結果報告は読めるようにOKで閉じる表示に
+    alert:function(msg){ msg=String(msg==null?'':msg); if(msg.length>40||msg.indexOf('\n')>=0) dialog(msg,{noCancel:true}); else toast(msg); }
+  };
+})();
+window.alert=function(msg){ UI.alert(msg); };
+
+</script>
+<style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'Hiragino Sans','Meiryo',sans-serif;font-size:15px;background:#f4f4f4;color:#222}
 header{background:#2c5f8a;color:#fff;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100}
@@ -583,7 +644,12 @@ async function showBoard(r,recId){
     if(rec){rec.shownAt=rec.shownAt||[];rec.shownAt.push(new Date().toISOString());await recPut(rec);}
   }
   try{if("wakeLock" in navigator)wakeLock=await navigator.wakeLock.request("screen");}catch(e){}
-  try{if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();}catch(e){}
+  // ホーム画面のアプリとして開いているときは、すでにブラウザのバーが無いので全画面APIは使わない。
+  // （Androidでは全画面APIを使うたびに「上にスワイプして全画面表示を終了」の案内が出るため）
+  const _standalone=(window.matchMedia&&(matchMedia('(display-mode: standalone)').matches||matchMedia('(display-mode: fullscreen)').matches))||navigator.standalone===true;
+  if(!_standalone){try{if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();}catch(e){}}
+  // Androidの「戻る」で看板だけを閉じる（アプリから抜けない）
+  if(!_boardHist){_boardHist=true;try{history.pushState({board:1},'');}catch(e){}}
   // 看板は横向き（4:3）専用。可能な環境では横に固定する。
   // iPadOS/Safari は未対応なので、その場合は縦向き用の案内オーバーレイが出る。
   try{ if(screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape'); }catch(e){}
@@ -599,8 +665,14 @@ async function showBoardFromForm(){
   updateCount();
   showBoard(r,id);
 }
-function closeBoard(ev){
+let _boardHist=false,_boardBackIgnore=0;
+window.addEventListener('popstate',()=>{
+  if(_boardBackIgnore>0){_boardBackIgnore--;return;}
+  if(_boardHist){_boardHist=false;closeBoard(null,true);}
+});
+function closeBoard(ev,fromBack){
   if(ev)ev.stopPropagation();
+  if(!fromBack&&_boardHist){_boardHist=false;_boardBackIgnore++;history.back();}
   _d("board").classList.remove("show");
   memoOff();          // メモを消してモード解除（看板を閉じたら残さない）
   if(wakeLock){try{wakeLock.release();}catch(e){}wakeLock=null;}
@@ -792,9 +864,9 @@ async function renderList(){
 }
 async function reShow(id){const all=await recAll();const r=all.find(x=>x.id===id);if(r)showBoard(r,id);}
 async function dupEdit(id){const all=await recAll();const r=all.find(x=>x.id===id);if(r){recToForm(r);switchTab('input');window.scrollTo(0,0);}}
-async function delRec(id){if(confirm('#'+id+' を削除しますか？')){await recDel(id);renderList();}}
+async function delRec(id){if(await UI.confirm('#'+id+' を削除しますか？',{okText:'削除',danger:true})){await recDel(id);renderList();}}
 async function clearAll(){
-  if(confirm('記録をすべて削除しますか？（CSV/JSONを出力済みか確認してください）')){await recClear();updateCount();renderList();}
+  if(await UI.confirm('記録をすべて削除しますか？（CSV/JSONを出力済みか確認してください）',{okText:'すべて削除',danger:true})){await recClear();updateCount();renderList();}
 }
 
 // ===== アプリの状態（設定タブ） =====
@@ -821,7 +893,7 @@ async function showAppInfo(){
 }
 // 手元の控えを捨ててサーバから読み直す。記録（IndexedDB）には触らない。
 async function reloadFresh(){
-  if(!confirm('手元の控えを捨てて、サーバから読み直します。\n記録は消えません。よろしいですか？'))return;
+  if(!(await UI.confirm('手元の控えを捨てて、サーバから読み直します。\n記録は消えません。よろしいですか？',{okText:'読み直す'})))return;
   try{
     if('caches' in window){
       const ks=await caches.keys();
@@ -866,7 +938,7 @@ function loadJSONFile(ev){
       const data=JSON.parse(rd.result);
       const recs=data.records||[];
       if(!recs.length){alert('レコードがありません');return;}
-      if(!confirm(recs.length+'件を読み込んで追加しますか？'))return;
+      if(!(await UI.confirm(recs.length+'件を読み込んで追加しますか？',{okText:'追加する'})))return;
       for(const r of recs){const c={...r};delete c.id;await recAdd(c);}
       updateCount();renderList();
       alert('読み込みました');
@@ -915,8 +987,8 @@ function addMaster(key){
   }else{alert('すでに存在します。');}
   input.value='';
 }
-function removeMaster(key,val){
-  if(!confirm(`「${val}」を削除しますか？`))return;
+async function removeMaster(key,val){
+  if(!(await UI.confirm(`「${val}」を選択肢から削除しますか？`,{okText:'削除',danger:true})))return;
   MASTERS[key]=MASTERS[key].filter(v=>v!==val);
   try{
     const saved=JSON.parse(localStorage.getItem('kanbanMasters')||'{}');
